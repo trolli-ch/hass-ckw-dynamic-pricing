@@ -62,6 +62,30 @@
       },
       "all_prices": {
         "name": "All prices"
+      },
+      "feed_in_price": {
+        "name": "Feed-in price"
+      },
+      "feed_in_min_price": {
+        "name": "Feed-in min price"
+      },
+      "feed_in_max_price": {
+        "name": "Feed-in max price"
+      },
+      "feed_in_avg_price": {
+        "name": "Feed-in avg price"
+      },
+      "feed_in_all_prices": {
+        "name": "Feed-in all prices"
+      },
+      "feed_in_min_price_tomorrow": {
+        "name": "Feed-in min price tomorrow"
+      },
+      "feed_in_max_price_tomorrow": {
+        "name": "Feed-in max price tomorrow"
+      },
+      "feed_in_avg_price_tomorrow": {
+        "name": "Feed-in avg price tomorrow"
       }
     },
     "binary_sensor": {

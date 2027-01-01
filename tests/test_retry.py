@@ -86,8 +86,10 @@ class RetryIntervalTest(unittest.TestCase):
             asyncio.run(coordinator._async_update_data())
         self.assertEqual(coordinator.update_interval, timedelta(minutes=15))
 
-        coordinator._fetch_all = AsyncMock(return_value={"ok": True, "tomorrow": {"min_price": 0.1}})
-        self.assertEqual(asyncio.run(coordinator._async_update_data()), {"ok": True, "tomorrow": {"min_price": 0.1}})
+        tomorrow = datetime.now(self.pkg.TIMEZONE).date() + timedelta(days=1)
+        data = {"tomorrow": {"min_price": 0.1}, "feed_in": _entries(tomorrow, [0.1])}
+        coordinator._fetch_all = AsyncMock(return_value=data)
+        self.assertEqual(asyncio.run(coordinator._async_update_data()), data)
         self.assertEqual(coordinator.update_interval, timedelta(hours=6))
 
 
@@ -116,6 +118,7 @@ class CacheAndRolloverTest(unittest.TestCase):
 
     def _fetch(self, today, tomorrow):
         self.coordinator._fetch_day = AsyncMock(side_effect=[today, tomorrow])
+        self.coordinator._fetch_feed_in = AsyncMock(return_value=[])
         return asyncio.run(self.coordinator._fetch_all())
 
     def test_failed_tomorrow_fetch_keeps_cached_tomorrow(self):
@@ -134,7 +137,7 @@ class CacheAndRolloverTest(unittest.TestCase):
     def test_new_hour_on_same_day_only_updates_listeners(self):
         coordinator = self.coordinator
         coordinator.data = self._fetch(_entries(self.today, [0.2] * 24), [])
-        asyncio.run(coordinator.async_new_hour(None))
+        asyncio.run(coordinator.async_new_slot(None))
         self.assertEqual(coordinator.listener_updates, 1)
         self.assertEqual(coordinator.refresh_requests, 0)
 
@@ -144,7 +147,7 @@ class CacheAndRolloverTest(unittest.TestCase):
         prices = _entries(yesterday, [0.3] * 24) + _entries(self.today, [0.1] * 24)
         coordinator.data = {"day": yesterday, "avg_price": 0.3, "prices": prices}
         coordinator.update_interval = timedelta(minutes=15)
-        asyncio.run(coordinator.async_new_hour(None))
+        asyncio.run(coordinator.async_new_slot(None))
         self.assertEqual(coordinator.data["day"], self.today)
         self.assertEqual(coordinator.data["avg_price"], 0.1)
         self.assertIsNone(coordinator.data["tomorrow"])
@@ -160,7 +163,7 @@ class CacheAndRolloverTest(unittest.TestCase):
         coordinator = self.coordinator
         yesterday = self.today - timedelta(days=1)
         coordinator.data = {"day": yesterday, "prices": _entries(yesterday, [0.3] * 24)}
-        asyncio.run(coordinator.async_new_hour(None))
+        asyncio.run(coordinator.async_new_slot(None))
         self.assertEqual(coordinator.refresh_requests, 1)
         self.assertEqual(coordinator.data["day"], yesterday)
 

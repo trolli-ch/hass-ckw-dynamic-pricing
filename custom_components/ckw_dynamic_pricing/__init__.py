@@ -17,6 +17,7 @@ from .price import (
     day_stats,
     get_day_prices,
     next_refresh_interval,
+    normalize_feed_in,
     to_hourly,
 )
 
@@ -43,10 +44,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_config_entry_first_refresh()
     hass.data[DOMAIN][entry.entry_id] = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    # Re-evaluate all price states exactly when a new hour starts (no API call);
-    # the first tick of a new day also switches the daily statistics over
+    # Re-evaluate all price states every quarter hour (no API call), because feed-in
+    # prices are defined per quarter hour; the first tick of a new day also switches
+    # the daily statistics over
     entry.async_on_unload(
-        async_track_time_change(hass, coordinator.async_new_hour, minute=0, second=0)
+        async_track_time_change(
+            hass, coordinator.async_new_slot, minute=[0, 15, 30, 45], second=0
+        )
     )
     return True
 
@@ -71,10 +75,21 @@ class CKWPricingCoordinator(DataUpdateCoordinator):
             name=DOMAIN,
             update_interval=SCAN_INTERVAL,
         )
+        self.feed_in_url = "https://e-ckw-public-data.de-c1.eu1.cloudhub.io/api/v1/netzinformationen/dynamisch/tariffs"
         self.api_url = "https://e-ckw-public-data.de-c1.eu1.cloudhub.io/api/v1/netzinformationen/energie/dynamische-preise"
 
-    async def async_new_hour(self, now: datetime) -> None:
-        """Refresh the states for the new hour; roll the day over if it changed."""
+    def _next_interval(self, data: Dict[str, Any]) -> timedelta:
+        """Return the time until the next fetch, given what is still missing."""
+        now = datetime.now(TIMEZONE)
+        tomorrow = now.date() + timedelta(days=1)
+        return next_refresh_interval(
+            now,
+            bool(data.get("tomorrow")),
+            bool(get_day_prices(data.get("feed_in", []), tomorrow)),
+        )
+
+    async def async_new_slot(self, now: datetime) -> None:
+        """Refresh the states for the new slot; roll the day over if it changed."""
         if not self.data:
             return
         today: date = datetime.now(TIMEZONE).date()
@@ -88,13 +103,12 @@ class CKWPricingCoordinator(DataUpdateCoordinator):
             if not prices_today:
                 raise UpdateFailed("No cached prices for the new day")
             data = self._process_data(prices_today, prices_all)
+            data["feed_in"] = self.data.get("feed_in", [])
         except UpdateFailed:
             await self.async_request_refresh()
             return
         # async_set_updated_data re-arms the fetch timer, so set the interval first
-        self.update_interval = next_refresh_interval(
-            datetime.now(TIMEZONE), bool(data.get("tomorrow"))
-        )
+        self.update_interval = self._next_interval(data)
         self.async_set_updated_data(data)
 
     async def _fetch_day(self, session: aiohttp.ClientSession, date) -> list:
@@ -122,6 +136,52 @@ class CKWPricingCoordinator(DataUpdateCoordinator):
             _LOGGER.warning("Error fetching CKW data for date %s: %r", date, err)
             return []
 
+    async def _fetch_feed_in(
+        self, session: aiohttp.ClientSession, today: date, tomorrow: date
+    ) -> list:
+        """Fetch the feed-in prices of both days with one request.
+
+        Never raises: a problem here must not affect the purchase prices. Days
+        the API does not return are filled from the cache.
+        """
+        params = {
+            "start_timestamp": datetime.combine(
+                today, time(0, 0), tzinfo=TIMEZONE
+            ).isoformat(),
+            "end_timestamp": datetime.combine(
+                tomorrow, time(23, 59), tzinfo=TIMEZONE
+            ).isoformat(),
+        }
+        fetched: list = []
+        try:
+            async with session.get(
+                self.feed_in_url,
+                params=params,
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    fetched = normalize_feed_in(data.get("prices"))
+                    if not fetched:
+                        _LOGGER.warning("CKW API returned no usable feed-in prices")
+                else:
+                    _LOGGER.warning("CKW feed-in API returned %s", resp.status)
+        except (
+            aiohttp.ClientError,
+            asyncio.TimeoutError,
+            AttributeError,
+            ValueError,
+        ) as err:
+            _LOGGER.warning("Error fetching CKW feed-in prices: %r", err)
+
+        cached = (self.data or {}).get("feed_in", [])
+        result: list = []
+        for day in (today, tomorrow):
+            result += to_hourly(get_day_prices(fetched, day)) or get_day_prices(
+                cached, day
+            )
+        return result
+
     async def _async_update_data(self) -> Dict[str, Any]:
         """Fetch data, polling again after 15 minutes if the API fails."""
         try:
@@ -130,9 +190,7 @@ class CKWPricingCoordinator(DataUpdateCoordinator):
             self.update_interval = RETRY_INTERVAL
             raise
         # Poll sooner while tomorrow's prices are still unpublished
-        self.update_interval = next_refresh_interval(
-            datetime.now(TIMEZONE), bool(data.get("tomorrow"))
-        )
+        self.update_interval = self._next_interval(data)
         return data
 
     async def _fetch_all(self) -> Dict[str, Any]:
@@ -157,7 +215,10 @@ class CKWPricingCoordinator(DataUpdateCoordinator):
 
             prices_today = to_hourly(prices_today)
             combined = prices_today + to_hourly(prices_tomorrow)
-            return self._process_data(prices_today, combined)
+            data = self._process_data(prices_today, combined)
+            # After the purchase prices, as the API allows only 4 requests at once
+            data["feed_in"] = await self._fetch_feed_in(session, today, tomorrow)
+            return data
 
         except aiohttp.ClientError as err:
             raise UpdateFailed(f"Error connecting to CKW API: {err}") from err

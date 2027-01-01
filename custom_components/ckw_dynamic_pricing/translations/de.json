@@ -62,6 +62,30 @@
       },
       "all_prices": {
         "name": "Alle Preise"
+      },
+      "feed_in_price": {
+        "name": "Einspeisepreis"
+      },
+      "feed_in_min_price": {
+        "name": "Minimaler Einspeisepreis heute"
+      },
+      "feed_in_max_price": {
+        "name": "Maximaler Einspeisepreis heute"
+      },
+      "feed_in_avg_price": {
+        "name": "Durchschnittlicher Einspeisepreis heute"
+      },
+      "feed_in_all_prices": {
+        "name": "Alle Einspeisepreise"
+      },
+      "feed_in_min_price_tomorrow": {
+        "name": "Minimaler Einspeisepreis morgen"
+      },
+      "feed_in_max_price_tomorrow": {
+        "name": "Maximaler Einspeisepreis morgen"
+      },
+      "feed_in_avg_price_tomorrow": {
+        "name": "Durchschnittlicher Einspeisepreis morgen"
       }
     },
     "binary_sensor": {
