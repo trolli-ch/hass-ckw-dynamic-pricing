@@ -1,7 +1,7 @@
 """Price helpers for CKW Dynamic Pricing."""
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
@@ -11,6 +11,11 @@ TIMEZONE = ZoneInfo("Europe/Zurich")
 PUBLISH_HOUR = 12
 NORMAL_INTERVAL = timedelta(hours=6)
 TOMORROW_RETRY_INTERVAL = timedelta(minutes=15)
+# Feed-in prices for tomorrow are officially published from 17:15
+FEED_IN_PUBLISH = time(17, 15)
+
+# Spellings the CKW API uses, with the factor that converts them to CHF/kWh
+UNIT_FACTORS = {"CHF/MWh": 0.001, "CHF_MWh": 0.001, "CHF/kWh": 1.0, "CHF_kWh": 1.0}
 
 
 class Slot(NamedTuple):
@@ -41,11 +46,47 @@ def parse_timestamp(value: str) -> datetime | None:
 
 
 def entry_value(entry: dict[str, Any]) -> float | None:
-    """Return the integrated price of an API entry, or None if it is malformed."""
+    """Return the price of an entry in CHF/kWh, or None if it is malformed.
+
+    Purchase entries carry the integrated price, entries made by
+    normalize_feed_in() a plain "feed_in_price".
+    """
     try:
+        if "feed_in_price" in entry:
+            return float(entry["feed_in_price"])
         return float(entry["integrated"][0]["value"])
     except (KeyError, IndexError, TypeError, ValueError):
         return None
+
+
+def normalize_feed_in(prices: Any) -> list[dict[str, Any]]:
+    """Convert feed-in API entries to CHF/kWh slots, sorted by start.
+
+    Entries without a usable price are skipped: CKW states that a missing price
+    does not mean a price of zero.
+    """
+    slots = []
+    for entry in prices if isinstance(prices, list) else []:
+        try:
+            energy = entry["feed_in"]["energy"]
+            value = float(energy["value"]) * UNIT_FACTORS[energy["unit"]]
+            start = parse_timestamp(entry["start_timestamp"])
+            end = parse_timestamp(entry["end_timestamp"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if start is None or end is None or end <= start:
+            continue
+        slots.append(
+            (
+                start,
+                {
+                    "start_timestamp": entry["start_timestamp"],
+                    "end_timestamp": entry["end_timestamp"],
+                    "feed_in_price": round(value, 6),
+                },
+            )
+        )
+    return [slot for _, slot in sorted(slots, key=lambda item: item[0])]
 
 
 def parse_slots(prices: list[dict[str, Any]]) -> list[Slot]:
@@ -125,15 +166,17 @@ def get_day_prices(prices: list[dict[str, Any]], day: date) -> list[dict[str, An
     return result
 
 
-def day_stats(entries: list[dict[str, Any]]) -> dict[str, float] | None:
+def day_stats(
+    entries: list[dict[str, Any]], digits: int = 4
+) -> dict[str, float] | None:
     """Return min/max/avg price of the entries, or None if there is no valid price."""
     values = [v for v in map(entry_value, entries) if v is not None]
     if not values:
         return None
     return {
-        "min_price": round(min(values), 4),
-        "max_price": round(max(values), 4),
-        "avg_price": round(sum(values) / len(values), 4),
+        "min_price": round(min(values), digits),
+        "max_price": round(max(values), digits),
+        "avg_price": round(sum(values) / len(values), digits),
     }
 
 
@@ -196,13 +239,20 @@ def rank_percent(prices: list[dict[str, Any]], now: datetime) -> float | None:
     return round(100 * cheaper / (len(day) - 1), 1)
 
 
-def next_refresh_interval(now: datetime, has_tomorrow: bool) -> timedelta:
+def next_refresh_interval(
+    now: datetime, has_tomorrow: bool, has_feed_in_tomorrow: bool = True
+) -> timedelta:
     """Return the time until the next API fetch after a successful one."""
-    if has_tomorrow:
-        return NORMAL_INTERVAL
-    publish = now.astimezone(TIMEZONE).replace(
-        hour=PUBLISH_HOUR, minute=0, second=0, microsecond=0
-    )
-    if now >= publish:
-        return TOMORROW_RETRY_INTERVAL
-    return min(NORMAL_INTERVAL, publish - now)
+    local = now.astimezone(TIMEZONE)
+    interval = NORMAL_INTERVAL
+    for available, publish_time in (
+        (has_tomorrow, time(PUBLISH_HOUR)),
+        (has_feed_in_tomorrow, FEED_IN_PUBLISH),
+    ):
+        if available:
+            continue
+        publish = datetime.combine(local.date(), publish_time, tzinfo=TIMEZONE)
+        if now >= publish:
+            return TOMORROW_RETRY_INTERVAL
+        interval = min(interval, publish - now)
+    return interval

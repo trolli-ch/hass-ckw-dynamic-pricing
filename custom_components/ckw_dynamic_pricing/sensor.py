@@ -20,8 +20,10 @@ from . import DOMAIN, CKWPricingCoordinator
 from .entity import CKWEntity
 from .price import (
     TIMEZONE,
+    day_stats,
     entry_value,
     find_window,
+    get_day_prices,
     get_current_price,
     get_next_slot,
     rank_percent,
@@ -96,6 +98,32 @@ def _tomorrow(key: str) -> Callable[[dict, datetime], float | None]:
     return lambda data, now: (data.get("tomorrow") or {}).get(key)
 
 
+def _feed_in_current(data: dict, now: datetime) -> float | None:
+    return get_current_price(data.get("feed_in", []), now)
+
+
+def _feed_in_stat(key: str, offset: int) -> Callable[[dict, datetime], float | None]:
+    def value(data: dict, now: datetime) -> float | None:
+        day = now.astimezone(TIMEZONE).date() + timedelta(days=offset)
+        stats = day_stats(get_day_prices(data.get("feed_in", []), day), digits=6)
+        return None if stats is None else stats[key]
+
+    return value
+
+
+def _feed_in_all_attrs(data: dict, now: datetime) -> dict:
+    return {
+        "prices": [
+            {
+                "start": entry["start_timestamp"],
+                "end": entry["end_timestamp"],
+                "price": entry["feed_in_price"],
+            }
+            for entry in data.get("feed_in", [])
+        ]
+    }
+
+
 @dataclass(frozen=True, kw_only=True)
 class CKWSensorDescription(SensorEntityDescription):
     """Sensor description with value and attribute functions."""
@@ -168,6 +196,34 @@ SENSORS: tuple[CKWSensorDescription, ...] = (
         icon="mdi:format-list-bulleted",
         value_fn=lambda d, n: len(d["prices"]),
         attrs_fn=_all_prices_attrs,
+    ),
+    _price(
+        "feed_in_price",
+        "mdi:transmission-tower-import",
+        _feed_in_current,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=4,
+    ),
+    *(
+        _price(
+            f"feed_in_{key}{suffix}",
+            icon,
+            _feed_in_stat(key, offset),
+            suggested_display_precision=4,
+        )
+        for suffix, offset in (("", 0), ("_tomorrow", 1))
+        for key, icon in (
+            ("min_price", "mdi:arrow-down"),
+            ("max_price", "mdi:arrow-up"),
+            ("avg_price", "mdi:chart-line"),
+        )
+    ),
+    CKWSensorDescription(
+        key="feed_in_all_prices",
+        translation_key="feed_in_all_prices",
+        icon="mdi:format-list-bulleted",
+        value_fn=lambda d, n: len(d.get("feed_in", [])),
+        attrs_fn=_feed_in_all_attrs,
     ),
 )
 

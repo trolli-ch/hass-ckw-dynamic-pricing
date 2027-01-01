@@ -24,7 +24,7 @@ Nach Installation:
 
 ## Entitäten
 
-Alle Entitäten gehören zum Gerät «CKW». Preise in CHF/kWh, Zustände werden zu jeder vollen Stunde neu berechnet (CKW ändert die Preise nur stündlich, die Viertelstundenwerte der API werden zu Stunden-Slots zusammengefasst).
+Alle Entitäten gehören zum Gerät «CKW». Preise in CHF/kWh, Zustände werden jede Viertelstunde neu berechnet (CKW ändert die Preise zurzeit nur stündlich, die Viertelstundenwerte der API werden zu Stunden-Slots zusammengefasst).
 
 **Preise**
 - `sensor.ckw_current_price` – aktueller Preis
@@ -40,6 +40,14 @@ Alle Entitäten gehören zum Gerät «CKW». Preise in CHF/kWh, Zustände werden
 - `sensor.ckw_cheapest_2h_window`, `sensor.ckw_cheapest_4h_window`, `sensor.ckw_most_expensive_2h_window` – Startzeit des Fensters von heute, Attribute `end` und `avg_price`
 - `sensor.ckw_cheapest_2h_window_tomorrow`, `sensor.ckw_cheapest_4h_window_tomorrow`, `sensor.ckw_most_expensive_2h_window_tomorrow` – dasselbe für morgen (unbekannt, bis die Preise von morgen da sind)
 - `binary_sensor.ckw_in_cheapest_2h_window`, `..._in_cheapest_4h_window`, `..._in_most_expensive_2h_window` – an, solange die aktuelle Zeit im Fenster von heute liegt
+
+**Einspeisung** (dynamische Abnahmevergütung, ab 1.1.2027)
+- `sensor.ckw_feed_in_price` – aktueller Einspeisepreis
+- `sensor.ckw_feed_in_min_price`, `sensor.ckw_feed_in_max_price`, `sensor.ckw_feed_in_avg_price` – heute
+- `sensor.ckw_feed_in_min_price_tomorrow`, `..._max_price_tomorrow`, `..._avg_price_tomorrow` – morgen (laut CKW ab 17.15 Uhr, fehlen sie danach, wird alle 15 Minuten nachgefragt)
+- `sensor.ckw_feed_in_all_prices` – Anzahl Preisslots, alle Slots als Attribut `prices`
+
+Die API liefert CHF/MWh, die Integration rechnet in CHF/kWh um. Der Wert ist der von CKW veröffentlichte Energiepreis, nicht zwingend der Endbetrag der Abrechnung: Herkunftsnachweis (HKN) und nachträgliche Minimalvergütung weist die API nicht separat aus. Fehlt ein Preis, ist der Sensor unbekannt und nicht 0. Ein Ausfall der Einspeise-API beeinflusst die Bezugspreise nicht.
 
 **Sonstiges**
 - `sensor.ckw_all_prices` – Anzahl Preisslots, alle Slots als Attribut `prices`
